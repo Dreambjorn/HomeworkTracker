@@ -18,6 +18,16 @@ local GREAT_VAULT_TOOLTIP_METHODS = {
     "ShowPreviewItemTooltip",
 }
 
+-- Right inset per title alignment; center and right line up with the rows below
+local TITLE_RIGHT_INSET = { LEFT = -4, CENTER = -25, RIGHT = -26 }
+
+-- Header anchor per alignment; center and right follow the visible bar, not the row
+local HEADER_ANCHORS = {
+    LEFT   = { "TOPLEFT", 5 },
+    CENTER = { "TOP", 2 },
+    RIGHT  = { "TOPRIGHT", -1 },
+}
+
 -- Manage container pool
 local ROW_ELEMENT_POOLS = { "crestElements", "preyElements", "abundanceElements", "vaultElements" }
 local allRows = {}
@@ -51,6 +61,101 @@ local function SetGlyphFont(fs)
     addon:SetFont(fs, nil, nil, "NONE")
 end
 
+-- Hold the name off an icon group; a spacer in the text would come out too narrow
+local function ReserveValueWidth(bar, width)
+    bar.__reserved = width
+    bar.timeText:SetText("")
+    bar.nameText:SetPoint("RIGHT", bar.timeText, "LEFT", -6 - width, 0)
+end
+
+-- Anchor a row's name; both sides share one Y so they stay on the same baseline
+local function PlaceName(row, x)
+    local textY = (row.__hasBar and -8 or 0) + addon:GetTextOffset("textY")
+    row.nameText:SetPoint(row.__hasBar and "BOTTOMLEFT" or "LEFT", row, row.__hasBar and "TOPLEFT" or "LEFT", x, textY)
+    return textY
+end
+
+-- Move a region that hangs from a single anchor
+local function ShiftX(region, delta)
+    local point, relativeTo, relativePoint, x, y = region:GetPoint()
+    region:SetPoint(point, relativeTo, relativePoint, x + delta, y)
+end
+
+-- Move an icon group; the other icons hang from its first
+local function ShiftIconGroup(row, delta)
+    for _, key in ipairs(ROW_ELEMENT_POOLS) do
+        local lead = row[key] and row[key][1]
+        if lead and lead:IsShown() then ShiftX(lead, delta) end
+    end
+end
+
+-- Room for one more digit; a countdown changes width between redraws
+local function CountdownSpare(row)
+    return row._activityKey and math.max(10, addon:GetFontSize()) or 0
+end
+
+-- Trade sides: value or icon group on the left, its glyph outermost, name on the right
+local function SwapRow(row, left, right, valueX, nameWidth, valueWidth)
+    local name, value, glyph = row.nameText, row.timeText, row.glyphText
+    local valueEdge = row.__width - 16
+    local textY = -8 + addon:GetTextOffset("textY")
+    local valueLeft = left - 16 - valueX
+    -- The name hangs from the value, so it lets go first
+    name:ClearAllPoints()
+    if glyph and glyph:IsShown() then
+        -- Currency art sits 2 px left of its own box
+        valueLeft, left = valueLeft + 2, left + 2
+        local _, _, _, _, glyphY = glyph:GetPoint()
+        glyph:ClearAllPoints()
+        glyph:SetPoint("BOTTOMLEFT", row, "TOPLEFT", left, glyphY)
+        glyph:SetJustifyH("LEFT")
+    end
+    -- Hung by its left edge, so a countdown changing width stays put
+    value:ClearAllPoints()
+    value:SetPoint("BOTTOMLEFT", row, "TOPLEFT", valueLeft, textY)
+    value:SetJustifyH("LEFT")
+    -- One anchor and its own width: between two anchors the client kept the name on the left
+    name:SetPoint("BOTTOMRIGHT", row, "TOPRIGHT", right - 16, textY)
+    -- Nothing re-cuts this name when a countdown grows, so it leaves that room now
+    local room = valueEdge + right - valueLeft - valueWidth - math.max(2, CountdownSpare(row))
+    name:SetWidth(nameWidth > room and math.max(1, room) or 0)
+    -- Zero means natural width, so a name with no room left hides instead
+    name:SetShown(room > 0)
+    ShiftIconGroup(row, left - addon:GetTextOffset("textRightX") - valueEdge + (row.__reserved or 0))
+end
+
+-- Hold the text offsets to the free space in each row, so name and value never meet
+function addon:FitRowText(first)
+    local swap = HomeworkTrackerDB.swapRowText
+    local left, right = self:GetTextOffset("textLeftX"), self:GetTextOffset("textRightX")
+    if not swap and left == 0 and right >= 0 then return end
+    for i = first, #self.sections do
+        local row = self.sections[i]
+        if row.__poolType ~= "header" then
+            local _, _, _, valueX = row.timeText:GetPoint()
+            local nameWidth = math.ceil(row.nameText:GetUnboundedStringWidth())
+            local valueWidth = row.__reserved or math.ceil(row.timeText:GetUnboundedStringWidth())
+            -- 6 px gap plus 4 spare; an exact fit still truncates in game
+            local free = row.__width + valueX - right - 10 - nameWidth - valueWidth - CountdownSpare(row)
+            free = math.max(0, free)
+
+            local fitLeft = math.min(left, free)
+            local fitRight = math.max(right, fitLeft - free)
+            local delta = fitRight - right
+            if swap then
+                SwapRow(row, fitLeft, fitRight, valueX - right, nameWidth, valueWidth)
+            else
+                if fitLeft ~= left then PlaceName(row, fitLeft) end
+                if delta ~= 0 then
+                    ShiftX(row.timeText, delta)
+                    if row.glyphText and row.glyphText:IsShown() then ShiftX(row.glyphText, delta) end
+                    ShiftIconGroup(row, delta)
+                end
+            end
+        end
+    end
+end
+
 -- Keep artwork separate so it cannot change the value's line box
 function addon:PlaceRightGlyph(bar, markup, width, gap, glyphYOffset)
     if not (bar and bar.timeText) then return nil end
@@ -75,6 +180,7 @@ end
 local function ResetRowState(container)
     if not container then return end
     container._activityKey = nil
+    container.__reserved = nil
     container.__cr, container.__cg, container.__cb, container.__ca = nil, nil, nil, nil
 
     container:SetScript("OnEnter", nil)
@@ -303,6 +409,13 @@ local function GetColor(key, subKey, defaultR, defaultG, defaultB)
     return defaultR or 1, defaultG or 1, defaultB or 1
 end
 
+-- The two text colors belong to a side, like the offsets, so they stay when rows swap
+local function GetRowTextColor(isValue)
+    local onRight = isValue
+    if HomeworkTrackerDB.swapRowText then onRight = not isValue end
+    return GetColor(onRight and "textRight" or "textLeft", nil, 1, 1, 1)
+end
+
 -- Timewalking runs a different expansion each time, so an untouched bar follows it
 local function GetActivityColor(key, event, timing)
     local r, g, b = addon:GetExpansionColor(timing and timing.holidayLabel)
@@ -311,6 +424,33 @@ local function GetActivityColor(key, event, timing)
     local defaultR, defaultG, defaultB = 0.5, 0.5, 0.5
     if event.color then defaultR, defaultG, defaultB = unpack(event.color) end
     return GetColor("activities", key, defaultR, defaultG, defaultB)
+end
+
+-- X offset for aligned text; a long name stops at the far edge instead of leaving it
+local function FitAlignedOffset(align, offsetKey, textWidth)
+    local xOffset = addon:GetTextOffset(offsetKey)
+    local room = math.max(0, addon:GetFrameWidth() - 36 - math.ceil(textWidth))
+    if align == "CENTER" then room = math.floor(room / 2) end
+    if align ~= "RIGHT" then xOffset = math.min(xOffset, room) end
+    if align ~= "LEFT" then xOffset = math.max(xOffset, -room) end
+    return xOffset
+end
+
+-- Place the title; the collapse mark shares its height but keeps its corner
+local function PlaceTitle(frame)
+    local title = frame.titleText
+    local align = addon:GetTextAlign("titleTextAlign")
+    -- Unbounded, because the anchors below may already be truncating it
+    local x = FitAlignedOffset(align, "titleTextX", title:GetUnboundedStringWidth())
+    local y = addon:GetTextOffset("titleTextY")
+    local rightInset = TITLE_RIGHT_INSET[align]
+    if align ~= "LEFT" then rightInset = rightInset + x end
+    title:ClearAllPoints()
+    title:SetPoint("LEFT", frame.titleBar, "LEFT", 10 + x, y)
+    title:SetPoint("RIGHT", frame.titleBar, "RIGHT", rightInset, y)
+    title:SetJustifyH(align)
+    frame.collapseLabel:ClearAllPoints()
+    frame.collapseLabel:SetPoint("LEFT", frame.titleBar, "LEFT", -1, y)
 end
 
 -- Build the title bar
@@ -329,15 +469,11 @@ function addon:CreateTitleBar()
     titleBar:RegisterForClicks("LeftButtonUp")
 
     local collapseLabel = titleBar:CreateFontString(nil, "OVERLAY")
-    collapseLabel:SetPoint("LEFT", titleBar, "LEFT", -1, 0)
     collapseLabel:SetJustifyH("LEFT")
     collapseLabel:SetJustifyV("MIDDLE")
     collapseLabel:SetHeight(TITLE_BAR_HEIGHT)
 
     local titleText = titleBar:CreateFontString(nil, "OVERLAY")
-    titleText:SetPoint("LEFT",  titleBar, "LEFT",  10, 0)
-    titleText:SetPoint("RIGHT", titleBar, "RIGHT", -4, 0)
-    titleText:SetJustifyH("LEFT")
     titleText:SetJustifyV("MIDDLE")
     titleText:SetHeight(TITLE_BAR_HEIGHT)
 
@@ -388,6 +524,7 @@ function addon:RefreshTitleBar()
         self:SetFont(frame.collapseLabel, fontKey, fontSize, HomeworkTrackerDB.headerFontOutline)
         frame.collapseLabel:SetTextColor(r, g, b, 1)
     end
+    PlaceTitle(frame)
 end
 
 function addon:ApplyCollapseState()
@@ -563,9 +700,13 @@ function addon:CreateSectionHeader(parent, text, yOffset)
         allRows[#allRows + 1] = header
         header:SetJustifyH("LEFT")
     end
-    header:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, yOffset)
     addon:SetFont(header, addon:GetHeaderFontKey(), addon:GetHeaderFontSize(), HomeworkTrackerDB.headerFontOutline)
     header:SetText(text)
+    local align = self:GetTextAlign("headerTextAlign")
+    local xOffset = FitAlignedOffset(align, "headerTextX", header:GetStringWidth())
+    local anchor = HEADER_ANCHORS[align]
+    header:SetPoint(anchor[1], parent, anchor[1],
+        anchor[2] + xOffset, yOffset + self:GetTextOffset("headerTextY"))
     local r, g, b = GetColor("headerText", nil, 0.3, 0.69, 0.93)
     header:SetTextColor(r, g, b, 1)
     header.__isPoolable = true
@@ -600,6 +741,8 @@ function addon:CreateContainer(parent, yOffset, hasBar, indent)
     
     container.__pooled = nil
     container.__live = true
+    container.__hasBar = hasBar
+    container.__width = containerWidth
     container:EnableMouse(true)
     ResetRowState(container)
     
@@ -608,8 +751,8 @@ function addon:CreateContainer(parent, yOffset, hasBar, indent)
         addon:SetFont(container.nameText)
     end
     container.nameText:ClearAllPoints()
-    container.nameText:SetPoint(hasBar and "BOTTOMLEFT" or "LEFT", container, hasBar and "TOPLEFT" or "LEFT", 0, hasBar and -8 or 0)
-    local lr,lg,lb = GetColor("textLeft", nil, 1,1,1)
+    local textY = PlaceName(container, self:GetTextOffset("textLeftX"))
+    local lr,lg,lb = GetRowTextColor(false)
     container.nameText:SetText("")
     container.nameText:SetTextColor(lr, lg, lb, 1)
     container.nameText:SetJustifyH("LEFT")
@@ -620,8 +763,9 @@ function addon:CreateContainer(parent, yOffset, hasBar, indent)
         addon:SetFont(container.timeText)
     end
     container.timeText:ClearAllPoints()
-    container.timeText:SetPoint(hasBar and "BOTTOMRIGHT" or "RIGHT", container, hasBar and "TOPRIGHT" or "RIGHT", -16, hasBar and -8 or 0)
-    local rr,rg,rb = GetColor("textRight", nil, 1,1,1)
+    container.timeText:SetPoint(hasBar and "BOTTOMRIGHT" or "RIGHT", container, hasBar and "TOPRIGHT" or "RIGHT",
+        -16 + self:GetTextOffset("textRightX"), textY)
+    local rr,rg,rb = GetRowTextColor(true)
     container.timeText:SetText("")
     container.timeText:SetTextColor(rr, rg, rb, 1)
     container.timeText:SetJustifyH("RIGHT")
@@ -630,6 +774,7 @@ function addon:CreateContainer(parent, yOffset, hasBar, indent)
     -- Stop a long name from running under its own value; it truncates instead
     container.nameText:SetPoint("RIGHT", container.timeText, "LEFT", -6, 0)
     container.nameText:SetWordWrap(false)
+    container.nameText:SetWidth(0)
 
     -- Hovering a truncated name shows it in full, read live off the frame
     if not container.nameButton then
@@ -912,7 +1057,7 @@ function addon:UpdateActivityTimers()
     if not self.activityRows then return end
     local prof = self._profile
     local profStart = prof and debugprofilestop() or nil
-    local rr, rg, rb = GetColor("textRight", nil, 1, 1, 1)
+    local rr, rg, rb = GetRowTextColor(true)
     local build = self.buildID
     for _, section in ipairs(self.activityRows) do
         if self.buildID ~= build then
@@ -995,7 +1140,7 @@ function addon:UpdateActivitiesSection(parent, yOffset, expStates)
                 bar.timeText:SetTextColor(0.4, 1, 0.4, 1)
             else
                 bar.timeText:SetText(self:FormatTime(timing.remaining))
-                local rr,rg,rb = GetColor("textRight", nil, 1,1,1)
+                local rr,rg,rb = GetRowTextColor(true)
                 bar.timeText:SetTextColor(rr, rg, rb, 1)
             end
             
@@ -1173,8 +1318,7 @@ function addon:UpdateGreatVaultSection(parent, yOffset, _expStates)
             local bar = self:CreateContainer(parent, yOffset, true)
             bar.nameText:SetText(slot.label)
 
-            bar.timeText:SetText(string.format(
-                "|TInterface\\Common\\spacer:1:%d|t", vaultGroupWidth))
+            ReserveValueWidth(bar, vaultGroupWidth)
 
             addon:SetBarColor(bar, r, g, b, 0.8)
 
@@ -1211,7 +1355,8 @@ function addon:UpdateGreatVaultSection(parent, yOffset, _expStates)
                 if i == 1 then
                     local rightOffset = 16 + GREAT_VAULT_ICON_GAP
                         + (2 * (vaultIconSize + GREAT_VAULT_ICON_GAP))
-                    elem:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", -rightOffset, -8)
+                    elem:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT",
+                        -rightOffset + self:GetTextOffset("textRightX"), -8 + self:GetTextOffset("textY"))
                 else
                     elem:SetPoint("LEFT", bar.vaultElements[i - 1], "RIGHT", GREAT_VAULT_ICON_GAP, 0)
                 end
@@ -1290,8 +1435,8 @@ function addon:UpdateWeeklySection(parent, yOffset, expStates)
                     end
                 end
 
-                bar.timeText:SetText("")
-                bar.timeText:Hide()
+                -- One pixel between icons, and one more to the value's own edge
+                local preyGroupWidth = #visiblePrey
                 bar.preyElements = bar.preyElements or {}
                 for i = 1, #visiblePrey do
                     local idx = visiblePrey[#visiblePrey - i + 1]
@@ -1311,7 +1456,7 @@ function addon:UpdateWeeklySection(parent, yOffset, expStates)
                         bar.preyElements[i] = elem
                     end
 
-                    local rr, rg, rb = GetColor("textRight", nil, 1, 1, 1)
+                    local rr, rg, rb = GetRowTextColor(true)
                     elem.qtyText:SetTextColor(rr, rg, rb, 1)
 
                     elem.qtyText:SetText(tostring(count) .. "/" .. preyMax)
@@ -1325,6 +1470,7 @@ function addon:UpdateWeeklySection(parent, yOffset, expStates)
                     local qtyIconGap = 1
                     local elementHorizontalPadding = 2
                     local elementWidth = math.max(34, qtyTextWidth + preyIconWidth + qtyIconGap + elementHorizontalPadding)
+                    preyGroupWidth = preyGroupWidth + elementWidth
                     elem:SetSize(elementWidth, iconSize)
                     elem.qtyText:SetWidth(qtyTextWidth)
 
@@ -1337,7 +1483,8 @@ function addon:UpdateWeeklySection(parent, yOffset, expStates)
                     elem:ClearAllPoints()
 
                     if i == 1 then
-                        elem:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", -17, -8)
+                        elem:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT",
+                            -17 + self:GetTextOffset("textRightX"), -8 + self:GetTextOffset("textY"))
                     else
                         elem:SetPoint("BOTTOMRIGHT", bar.preyElements[i-1], "BOTTOMLEFT", -1, 0)
                     end
@@ -1385,6 +1532,7 @@ function addon:UpdateWeeklySection(parent, yOffset, expStates)
                     elem:Show()
                 end
 
+                ReserveValueWidth(bar, preyGroupWidth)
                 local total = #visiblePrey
                 for j = total + 1, #bar.preyElements do
                     if bar.preyElements[j] then bar.preyElements[j]:Hide() end
@@ -1517,7 +1665,8 @@ function addon:UpdateCrestsSection(parent, yOffset, expStates)
         bar.icon:Hide()
         addon:SetBarColor(bar, r, g, b, 0.8)
 
-        bar.timeText:SetText(""); bar.timeText:Hide()
+        -- One pixel between icons, and one more to the value's own edge
+        local crestGroupWidth = #visible
         bar.crestElements = bar.crestElements or {}
         -- Anchor right-to-left
         for i = 1, #visible do
@@ -1531,7 +1680,7 @@ function addon:UpdateCrestsSection(parent, yOffset, expStates)
                 elem.qtyText = elem:CreateFontString(nil, "OVERLAY")
                 addon:SetFont(elem.qtyText)
                 elem.qtyText:SetJustifyH("RIGHT")
-                local rr, rg, rb = GetColor("textRight", nil, 1, 1, 1)
+                local rr, rg, rb = GetRowTextColor(true)
                 elem.qtyText:SetTextColor(rr, rg, rb, 1)
                 elem.iconButton = CreateFrame("Button", nil, elem)
                 bar.crestElements[i] = elem
@@ -1540,7 +1689,7 @@ function addon:UpdateCrestsSection(parent, yOffset, expStates)
             local qtyStr = tostring(data.quantity)
             elem.qtyText:SetText(qtyStr)
             addon:SetFont(elem.qtyText)
-            local rr, rg, rb = GetColor("textRight", nil, 1, 1, 1)
+            local rr, rg, rb = GetRowTextColor(true)
             elem.qtyText:SetTextColor(rr, rg, rb, 1)
             elem.qtyText:Show()
 
@@ -1551,6 +1700,7 @@ function addon:UpdateCrestsSection(parent, yOffset, expStates)
             local qtyIconGap = 1
             local elementHorizontalPadding = 2
             local elementWidth = qtyTextWidth + crestIconWidth + qtyIconGap + elementHorizontalPadding
+            crestGroupWidth = crestGroupWidth + elementWidth
 
             elem:SetSize(elementWidth, iconSize)
             elem.qtyText:SetWidth(qtyTextWidth)
@@ -1566,7 +1716,8 @@ function addon:UpdateCrestsSection(parent, yOffset, expStates)
             elem:ClearAllPoints()
 
             if i == 1 then
-                elem:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", -17, -8)
+                elem:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT",
+                    -17 + self:GetTextOffset("textRightX"), -8 + self:GetTextOffset("textY"))
             else
                 elem:SetPoint("BOTTOMRIGHT", bar.crestElements[i-1], "BOTTOMLEFT", -1, 0)
             end
@@ -1590,6 +1741,7 @@ function addon:UpdateCrestsSection(parent, yOffset, expStates)
             elem:Show()
         end
 
+        ReserveValueWidth(bar, crestGroupWidth)
         for j = #visible + 1, #bar.crestElements do
             if bar.crestElements[j] then bar.crestElements[j]:Hide() end
         end
@@ -1728,8 +1880,6 @@ function addon:UpdateReputationsSection(parent, yOffset, expStates)
                     hasContent = true
                     local bar = self:CreateContainer(parent, yOffset, true)
                     bar.nameText:SetText(info.name)
-                    bar.icon:SetAtlas("vignetteloot")
-                    bar.icon:Show()
                     
                     local catID = rep.category or "general"
                     local catInfo = addon.categoryInfo and addon.categoryInfo[catID]
@@ -1826,8 +1976,6 @@ function addon:UpdateProgressSection(parent, yOffset, expStates)
                 hasContent = true
                 local bar = self:CreateContainer(parent, yOffset, true)
                 bar.nameText:SetText(info.name)
-                bar.icon:SetAtlas("vignetteloot")
-                bar.icon:Show()
 
                 local defaultR, defaultG, defaultB = unpack(addon.defaultColors.progress or {0.5,0.5,0.5})
                 local r,g,b = GetColor("progress", nil, defaultR, defaultG, defaultB)

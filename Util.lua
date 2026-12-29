@@ -17,6 +17,27 @@ local GREAT_VAULT_NUDGE_EVERY = 10
 -- Midnight Season 2 World rewards for vault
 local DELVE_VAULT_ITEM_LEVELS = { 279, 282, 285, 289, 292, 295, 298, 305, 305, 305, 305, 305, 305 }
 
+-- Offset ranges in pixels; tight ends stop at the bar, the text above or the clip
+addon.textOffsetLimits = {
+    textLeftX   = { 0, 200 },
+    textRightX  = { -200, 1 },
+    textY       = { -10, 4 },
+    headerTextX = { -5, 200 },
+    headerTextY = { -4, 5 },
+    titleTextX  = { -3, 200 },
+    titleTextY  = { -10, 10 },
+}
+
+-- X ranges for the other two alignments; the title bar reaches past the rows
+local ALIGN_LIMITS = {
+    headerTextX = { CENTER = { -200, 200 }, RIGHT = { -200, 1 } },
+    titleTextX  = { CENTER = { -200, 200 }, RIGHT = { -200, 25 } },
+}
+local ALIGN_KEYS = { headerTextX = "headerTextAlign", titleTextX = "titleTextAlign" }
+
+-- What sits right below each line; raising it uses up the gap the line could drop into
+local TEXT_BELOW = { headerTextY = "textY", titleTextY = "headerTextY" }
+
 -- Arena and MDI realms keep their matching production cadence
 local function GetEpochRegion(region)
     if type(region) ~= "number" then return 1 end
@@ -137,6 +158,36 @@ end
 -- Saved header font size
 function addon:GetHeaderFontSize()
     return HomeworkTrackerDB.headerFontSize or DEFAULT_HEADER_FONT_SIZE
+end
+
+-- Saved alignment; anything unknown reads as left
+function addon:GetTextAlign(key)
+    local align = HomeworkTrackerDB and HomeworkTrackerDB[key]
+    return (align == "CENTER" or align == "RIGHT") and align or "LEFT"
+end
+
+-- Offset range for the current width; about half a row at most
+function addon:GetTextOffsetLimits(key)
+    local limits = addon.textOffsetLimits[key]
+    local cap = math.max(10, math.floor((self:GetFrameWidth() - 40) / 2))
+    if ALIGN_KEYS[key] then
+        local align = self:GetTextAlign(ALIGN_KEYS[key])
+        limits = ALIGN_LIMITS[key][align] or limits
+        if align == "CENTER" then cap = math.floor(cap / 2) end
+    end
+    local low = limits[1]
+    if TEXT_BELOW[key] then
+        low = math.min(0, low + math.max(0, self:GetTextOffset(TEXT_BELOW[key])))
+    end
+    return math.max(low, -cap), math.min(limits[2], cap)
+end
+
+-- Saved text offset; imported profiles can miss it or hold junk
+function addon:GetTextOffset(key)
+    local offset = HomeworkTrackerDB and HomeworkTrackerDB[key]
+    if type(offset) ~= "number" or offset ~= offset then return 0 end
+    local low, high = self:GetTextOffsetLimits(key)
+    return math.max(low, math.min(high, offset))
 end
 
 -- Font file path

@@ -51,12 +51,22 @@ local defaults = {
     font = "Friz Quadrata TT",
     fontSize = 11,
     fontOutline = "OUTLINE",
+    swapRowText = false,
+    textLeftX = 0,
+    textRightX = 0,
+    textY = 0,
     headerFont = "Friz Quadrata TT",
     headerFontSize = 14,
     headerFontOutline = "OUTLINE",
+    headerTextAlign = "LEFT",
+    headerTextX = 0,
+    headerTextY = 0,
     colors = addon.defaultColors,
     minimized = false,
     hideTitleText = false,
+    titleTextAlign = "LEFT",
+    titleTextX = 0,
+    titleTextY = 0,
 }
 
 addon.defaults = defaults

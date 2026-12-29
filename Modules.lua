@@ -85,6 +85,7 @@ function addon:RunModules(parent, yOffset, dirty)
                 local t0 = prof and debugprofilestop() or nil
 
                 yOffset = self[mod.func](self, parent, yOffset, expStates)
+                self:FitRowText(first)
 
                 -- Remember which rows this section owns, so it can be redrawn on its own
                 if rows then wipe(rows) else rows = {}; self.sectionRows[name] = rows end

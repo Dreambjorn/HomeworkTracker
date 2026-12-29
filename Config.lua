@@ -197,7 +197,7 @@ local function CreateCheckbox(parent, label, onClick)
 end
 
 -- Create slider
-local function CreateSlider(parent, label, minVal, maxVal, step, onValueChanged)
+local function CreateSlider(parent, label, minVal, maxVal, step, onValueChanged, lowText, highText)
     local frame, isNew = TakeWidget(parent, "slider", "Frame")
     local slider, text, valueText = frame.slider, frame.label, frame.valueText
     if isNew then
@@ -209,9 +209,6 @@ local function CreateSlider(parent, label, minVal, maxVal, step, onValueChanged)
         slider:SetMinMaxValues(minVal, maxVal)
         slider:SetValueStep(step)
         slider:SetObeyStepOnDrag(true)
-    
-        if slider.Low then slider.Low:SetText("Small") end
-        if slider.High then slider.High:SetText("Big") end
     
         text = frame:CreateFontString(nil, "OVERLAY")
         text:SetPoint("BOTTOMLEFT", slider, "TOPLEFT", 0, 5)
@@ -229,6 +226,9 @@ local function CreateSlider(parent, label, minVal, maxVal, step, onValueChanged)
         text:SetText(label)
     end
 
+    if slider.Low then slider.Low:SetText(lowText or "Small") end
+    if slider.High then slider.High:SetText(highText or "Big") end
+
     slider:SetScript("OnValueChanged", function(self, value)
         local fmt = (step < 1) and "%.1f" or "%d"
         valueText:SetText(string.format(fmt, value))
@@ -238,6 +238,38 @@ local function CreateSlider(parent, label, minVal, maxVal, step, onValueChanged)
     frame.label = text
     frame.slider = slider
     frame.valueText = valueText
+    return frame
+end
+
+-- Match an offset slider to the range the tracker width allows
+local function FitOffsetSlider(frame, dbKey)
+    local offset = addon:GetTextOffset(dbKey)
+    frame.slider:SetMinMaxValues(addon:GetTextOffsetLimits(dbKey))
+    frame.slider:SetValue(offset)
+    -- OnValueChanged stays silent when the slider already holds this value
+    frame.valueText:SetText(string.format("%d", offset))
+end
+
+-- The title has its own refresh; everything else moves with the rows
+local function RedrawMovedText(dbKey)
+    if dbKey == "titleTextX" or dbKey == "titleTextY" then
+        addon:RefreshTitleBar()
+    else
+        addon:UpdateDisplay()
+    end
+end
+
+-- Create text offset slider
+local function CreateOffsetSlider(parent, label, dbKey, lowText, highText, onMoved)
+    local low, high = addon:GetTextOffsetLimits(dbKey)
+    local frame = CreateSlider(parent, label, low, high, 1, function(val)
+        -- Filling in the saved value is not a change worth a redraw
+        if val == addon:GetTextOffset(dbKey) then return end
+        HomeworkTrackerDB[dbKey] = val
+        if onMoved then onMoved() end
+        RedrawMovedText(dbKey)
+    end, lowText, highText)
+    FitOffsetSlider(frame, dbKey)
     return frame
 end
 
@@ -459,6 +491,21 @@ end
 -- Create simple dropdown
 local function CreateSimpleDropdown(parent, labelText, width)
     return CreateListDropdown(parent, labelText, width or 220, false)
+end
+
+-- Create alignment dropdown for the text one X offset slider moves
+local function CreateAlignDropdown(parent, labelText, alignKey, offsetKey, offsetSliders)
+    local dropdown = CreateSimpleDropdown(parent, labelText, 180)
+    dropdown:SetOptions({"LEFT","CENTER","RIGHT"})
+    dropdown:SetValue(addon:GetTextAlign(alignKey))
+    dropdown:SetOnChange(function(val)
+        HomeworkTrackerDB[alignKey] = val
+        -- The old offset was measured from the other side
+        HomeworkTrackerDB[offsetKey] = 0
+        FitOffsetSlider(offsetSliders[offsetKey], offsetKey)
+        RedrawMovedText(offsetKey)
+    end)
+    return dropdown
 end
 
 -- Create condensed dropdown
@@ -1439,10 +1486,12 @@ local function BuildTab_Appearance(parent)
     slScale.slider:SetValue(HomeworkTrackerDB.scale)
     y = y - BIG_GAP - 10
 
+    local offsetSliders = {}
     local slWidth = CreateSlider(parent, "Width", 200, 800, 10, function(val)
         HomeworkTrackerDB.width = val
         if addon.UpdateLayout then addon:UpdateLayout() end
         addon:UpdateDisplay()
+        for dbKey, frame in pairs(offsetSliders) do FitOffsetSlider(frame, dbKey) end
     end)
     slWidth:SetPoint("TOPLEFT", 30, y)
     slWidth.slider:SetValue(addon.GetFrameWidth and addon:GetFrameWidth() or HomeworkTrackerDB.width or 280)
@@ -1498,6 +1547,30 @@ local function BuildTab_Appearance(parent)
     end)
     slFontSize:SetPoint("TOPLEFT", 30, y)
     slFontSize.slider:SetValue(HomeworkTrackerDB.fontSize or 11)
+    y = y - BIG_GAP
+
+    local cbSwap = CreateCheckbox(parent, "Swap Left and Right Text", function(val)
+        HomeworkTrackerDB.swapRowText = val
+        addon:UpdateDisplay()
+    end)
+    cbSwap:SetPoint("TOPLEFT", 30, y - 10)
+    cbSwap.check:SetChecked(HomeworkTrackerDB.swapRowText or false)
+    y = y - 38
+
+    local slLeftX = CreateOffsetSlider(parent, "Left Text X Offset", "textLeftX", "Left", "Right")
+    slLeftX:SetPoint("TOPLEFT", 30, y)
+    offsetSliders.textLeftX = slLeftX
+    y = y - BIG_GAP
+
+    local slRightX = CreateOffsetSlider(parent, "Right Text X Offset", "textRightX", "Left", "Right")
+    slRightX:SetPoint("TOPLEFT", 30, y)
+    offsetSliders.textRightX = slRightX
+    y = y - BIG_GAP
+
+    local slTextY = CreateOffsetSlider(parent, "Text Y Offset", "textY", "Down", "Up", function()
+        FitOffsetSlider(offsetSliders.headerTextY, "headerTextY")
+    end)
+    slTextY:SetPoint("TOPLEFT", 30, y)
     y = y - BIG_GAP - 10
 
     local h2 = CreateHeader(parent, "Header Text")
@@ -1532,6 +1605,24 @@ local function BuildTab_Appearance(parent)
     end)
     slHeader:SetPoint("TOPLEFT", 30, y)
     slHeader.slider:SetValue(HomeworkTrackerDB.headerFontSize or 14)
+    y = y - BIG_GAP
+
+    local ddHeaderAlign = CreateAlignDropdown(parent, "Section Header Alignment",
+        "headerTextAlign", "headerTextX", offsetSliders)
+    -- A slider's end labels hang lower than a dropdown's box
+    ddHeaderAlign:SetPoint("TOPLEFT", 30, y - 12)
+    y = y - BIG_GAP - 8
+
+    local slHeaderX = CreateOffsetSlider(parent, "Section Header X Offset", "headerTextX", "Left", "Right")
+    slHeaderX:SetPoint("TOPLEFT", 30, y)
+    offsetSliders.headerTextX = slHeaderX
+    y = y - BIG_GAP
+
+    local slHeaderY = CreateOffsetSlider(parent, "Section Header Y Offset", "headerTextY", "Down", "Up", function()
+        FitOffsetSlider(offsetSliders.titleTextY, "titleTextY")
+    end)
+    slHeaderY:SetPoint("TOPLEFT", 30, y)
+    offsetSliders.headerTextY = slHeaderY
     y = y - BIG_GAP - 10
 
     -- Tracker header options
@@ -1545,7 +1636,22 @@ local function BuildTab_Appearance(parent)
     end)
     cbHideTitle:SetPoint("TOPLEFT", 30, y)
     cbHideTitle.check:SetChecked(HomeworkTrackerDB.hideTitleText or false)
-    y = y - SMALL_GAP - 14
+    y = y - SMALL_GAP - 20
+
+    local ddTitleAlign = CreateAlignDropdown(parent, "Tracker Title Alignment",
+        "titleTextAlign", "titleTextX", offsetSliders)
+    ddTitleAlign:SetPoint("TOPLEFT", 30, y)
+    y = y - BIG_GAP + 4
+
+    local slTitleX = CreateOffsetSlider(parent, "Tracker Title X Offset", "titleTextX", "Left", "Right")
+    slTitleX:SetPoint("TOPLEFT", 30, y)
+    offsetSliders.titleTextX = slTitleX
+    y = y - BIG_GAP
+
+    local slTitleY = CreateOffsetSlider(parent, "Tracker Title Y Offset", "titleTextY", "Down", "Up")
+    slTitleY:SetPoint("TOPLEFT", 30, y)
+    offsetSliders.titleTextY = slTitleY
+    y = y - BIG_GAP - 10
 
     local hColors = CreateHeader(parent, "Colors")
     hColors:SetPoint("TOPLEFT", 10, y)
@@ -2011,10 +2117,16 @@ local function BuildTab_Appearance(parent)
         HomeworkTrackerDB.font = addon.defaults.font
         HomeworkTrackerDB.fontSize = addon.defaults.fontSize
         HomeworkTrackerDB.fontOutline = addon.defaults.fontOutline
+        HomeworkTrackerDB.swapRowText = addon.defaults.swapRowText
         HomeworkTrackerDB.headerFont = addon.defaults.headerFont
         HomeworkTrackerDB.headerFontSize = addon.defaults.headerFontSize
         HomeworkTrackerDB.headerFontOutline = addon.defaults.headerFontOutline
+        HomeworkTrackerDB.headerTextAlign = addon.defaults.headerTextAlign
+        for key in pairs(addon.textOffsetLimits) do
+            HomeworkTrackerDB[key] = addon.defaults[key]
+        end
         HomeworkTrackerDB.hideTitleText = addon.defaults.hideTitleText
+        HomeworkTrackerDB.titleTextAlign = addon.defaults.titleTextAlign
         HomeworkTrackerDB.barTexture = nil
         HomeworkTrackerDB.width = addon.defaults.width or 280
         HomeworkTrackerDB.height = addon.defaults.height or 400
